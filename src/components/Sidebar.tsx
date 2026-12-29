@@ -63,7 +63,7 @@ export function Sidebar({
     <aside className="qq-rail" aria-label="主导航栏">
       <div
         className="qq-avatar"
-        title="QVault · QQ 文件归档管家 v1.0"
+        title="QVault · QQ 文件归档管家 v2.0"
         onClick={() => onSelectTab("dashboard")}
       >
         <ShieldCheck size={21} />

@@ -42,9 +42,11 @@ pub fn run() {
             let watcher_state = Arc::new(Mutex::new(LiveWatcherState::default()));
             let (default_archive_dir, default_quarantine_dir) = build_default_dirs();
 
+            let data_dir_str = detector::normalize_windows_path(&data_dir);
             app.manage(AppState {
                 db,
                 watcher: watcher_state.clone(),
+                data_dir: data_dir_str,
                 default_archive_dir,
                 default_quarantine_dir,
             });
@@ -77,6 +79,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::save_settings,
+            commands::reset_settings,
+            commands::open_data_dir,
             commands::get_watcher_status,
             commands::get_rules,
             commands::save_rules,
@@ -92,6 +96,7 @@ pub fn run() {
             commands::preview_archive,
             commands::execute_archive,
             commands::list_migration_batches,
+            commands::list_batch_item_details,
             commands::rollback_batch,
             commands::find_duplicates,
             commands::cleanup_duplicates,

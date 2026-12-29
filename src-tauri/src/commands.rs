@@ -8,8 +8,8 @@ use crate::extractor::build_file_preview;
 use crate::models::{
     AppSettings, ArchivePreview, ArchiveResult, CacheCleanResult, CacheFolderItem, DashboardStats,
     DedupActionResult, DedupSummary, FilePreviewData, FileRecord, FileRule, LiveWatcherStatus,
-    MigrationBatch, QqDetectionResult, QuarantineActionResult, RollbackResult, RuleApplySummary,
-    ScanSummary, SearchFilter, SearchResult, SourceFacets,
+    MigrationBatch, MigrationItemDetail, QqDetectionResult, QuarantineActionResult, RollbackResult,
+    RuleApplySummary, ScanSummary, SearchFilter, SearchResult, SourceFacets,
 };
 use crate::quarantine;
 use crate::rules;
@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, State};
 pub struct AppState {
     pub db: Arc<Database>,
     pub watcher: SharedWatcher,
+    pub data_dir: String,
     pub default_archive_dir: String,
     pub default_quarantine_dir: String,
 }
@@ -71,6 +72,23 @@ pub fn save_settings(
     let _ = autostart::set_launch_on_startup(settings.launch_on_startup);
     watcher::reload_live_watcher(&app, &state.watcher);
     Ok(settings)
+}
+
+#[tauri::command]
+pub fn reset_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let defaults = state.default_settings();
+    state.db.save_settings(&defaults)?;
+    let _ = autostart::set_launch_on_startup(defaults.launch_on_startup);
+    watcher::reload_live_watcher(&app, &state.watcher);
+    Ok(defaults)
+}
+
+#[tauri::command]
+pub fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
+    reveal_in_explorer(state.data_dir.clone())
 }
 
 #[tauri::command]
@@ -209,11 +227,18 @@ pub async fn preview_archive(
     state: State<'_, AppState>,
     overdue_days: Option<u32>,
     account_filter: Option<String>,
+    channel_filter: Option<String>,
 ) -> Result<ArchivePreview, String> {
     let db = state.db.clone();
     let settings = state.load_settings()?;
     tauri::async_runtime::spawn_blocking(move || {
-        archiver::preview_overdue_archive(&db, &settings, overdue_days, account_filter.as_deref())
+        archiver::preview_overdue_archive(
+            &db,
+            &settings,
+            overdue_days,
+            account_filter.as_deref(),
+            channel_filter.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("归档预览线程异常: {}", e))?
@@ -225,6 +250,7 @@ pub async fn execute_archive(
     state: State<'_, AppState>,
     overdue_days: Option<u32>,
     account_filter: Option<String>,
+    channel_filter: Option<String>,
     selected_file_ids: Option<Vec<i64>>,
 ) -> Result<ArchiveResult, String> {
     let db = state.db.clone();
@@ -235,6 +261,7 @@ pub async fn execute_archive(
             &settings,
             overdue_days,
             account_filter.as_deref(),
+            channel_filter.as_deref(),
             selected_file_ids,
             "manual",
             |progress| {
@@ -249,6 +276,14 @@ pub async fn execute_archive(
 #[tauri::command]
 pub fn list_migration_batches(state: State<'_, AppState>) -> Result<Vec<MigrationBatch>, String> {
     state.db.list_migration_batches(50)
+}
+
+#[tauri::command]
+pub fn list_batch_item_details(
+    state: State<'_, AppState>,
+    batch_id: String,
+) -> Result<Vec<MigrationItemDetail>, String> {
+    state.db.list_batch_item_details(&batch_id)
 }
 
 #[tauri::command]

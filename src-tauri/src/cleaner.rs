@@ -38,6 +38,16 @@ pub fn scan_safe_caches(settings: &AppSettings) -> Vec<CacheFolderItem> {
                 "临时传输残留文件，可安全清理",
             ),
             (
+                "QQNT 崩溃转储日志 (CrashDump)",
+                root.join("nt_qq").join("nt_data").join("CrashDump"),
+                "QQNT 异常崩溃生成的转储文件 (.dmp)，可安全释放",
+            ),
+            (
+                "QQNT 更新安装包缓存 (Upgrade)",
+                root.join("nt_qq").join("nt_data").join("Upgrade"),
+                "QQNT 自动更新残留安装包，清理不影响正常使用",
+            ),
+            (
                 "杂项缓存 (Misc\\Cache)",
                 root.join("Misc").join("Cache"),
                 "头像/主题等杂项缓存，清理后可自动重新加载",
@@ -96,12 +106,18 @@ pub fn clean_safe_cache_paths(paths: &[String]) -> CacheCleanResult {
         if !dir.is_dir() {
             continue;
         }
-        let lower = p_str.to_ascii_lowercase();
-        if lower.contains("nt_db")
-            || lower.contains("filerecv")
-            || lower.contains("nt_msg")
-            || lower.contains("msg3.0")
-        {
+        let canonical_str = std::fs::canonicalize(dir)
+            .map(|c| normalize_windows_path(&c))
+            .unwrap_or_else(|_| p_str.clone());
+        let lower = canonical_str.to_ascii_lowercase();
+        let raw_lower = p_str.to_ascii_lowercase();
+        if [lower.as_str(), raw_lower.as_str()].iter().any(|s| {
+            s.contains("nt_db")
+                || s.contains("filerecv")
+                || s.contains("mobilefile")
+                || s.contains("nt_msg")
+                || s.contains("msg3.0")
+        }) {
             errors.push(format!("安全拦截：拒绝清理 QQ 核心目录 {}", p_str));
             failed_count += 1;
             continue;

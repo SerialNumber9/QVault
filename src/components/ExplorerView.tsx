@@ -1,19 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Archive,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Copy,
+  CopyCheck,
   Download,
   ExternalLink,
   Eye,
   FileSearch,
   FolderOpen,
+  RotateCcw,
   Search,
   Tag,
   X,
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  ExplorerPreset,
   FilePreviewData,
   FileRecord,
   SearchFilter,
@@ -31,19 +36,43 @@ import {
 
 interface ExplorerViewProps {
   refreshSignal: number;
+  preset: ExplorerPreset | null;
+  onClearPreset: () => void;
   onDataChanged: () => void;
   onNotify: (msg: string, type?: "info" | "success" | "error") => void;
 }
 
+type TimeRangeKey = "all" | "7d" | "30d" | "overdue30" | "this_year";
+
 const PAGE_SIZE = 50;
+
+function highlightText(text: string, query: string): ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const lower = text.toLowerCase();
+  const qLower = q.toLowerCase();
+  const idx = lower.indexOf(qLower);
+  if (idx === -1) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="hl-mark">{text.slice(idx, idx + q.length)}</mark>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
 
 export function ExplorerView({
   refreshSignal,
+  preset,
+  onClearPreset,
   onDataChanged,
   onNotify,
 }: ExplorerViewProps) {
   const [query, setQuery] = useState("");
   const [searchContent, setSearchContent] = useState(true);
+  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
+  const [timeRange, setTimeRange] = useState<TimeRangeKey>("all");
   const [category, setCategory] = useState("");
   const [locationStatus, setLocationStatus] = useState("");
   const [sourceAccount, setSourceAccount] = useState("");
@@ -79,24 +108,61 @@ export function ExplorerView({
   const [editTags, setEditTags] = useState("");
   const [savingMeta, setSavingMeta] = useState(false);
 
+  // Apply cross-view preset from Dashboard or CommandPalette
+  useEffect(() => {
+    if (!preset) return;
+    setQuery(preset.query ?? "");
+    setCategory(preset.category ?? "");
+    setLocationStatus(preset.location_status ?? "");
+    setSourceChannel(preset.source_channel ?? "");
+    setOnlyDuplicates(Boolean(preset.only_duplicates));
+    setTimeRange("all");
+    setSourceAccount("");
+    setSourceLabel("");
+    setTag("");
+    setPage(0);
+    onClearPreset();
+  }, [preset, onClearPreset]);
+
   const buildFilter = useCallback(
-    (overrideOffset?: number, overrideLimit?: number): SearchFilter => ({
-      query: query.trim() || undefined,
-      search_content: searchContent,
-      category: category || undefined,
-      location_status: locationStatus || undefined,
-      source_account: sourceAccount || undefined,
-      source_channel: sourceChannel || undefined,
-      source_label: sourceLabel || undefined,
-      tag: tag || undefined,
-      sort_by: sortBy,
-      sort_dir: sortDir,
-      limit: overrideLimit ?? PAGE_SIZE,
-      offset: overrideOffset ?? page * PAGE_SIZE,
-    }),
+    (overrideOffset?: number, overrideLimit?: number): SearchFilter => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      let timeFrom: number | undefined;
+      let timeTo: number | undefined;
+      if (timeRange === "7d") {
+        timeFrom = nowSec - 7 * 86400;
+      } else if (timeRange === "30d") {
+        timeFrom = nowSec - 30 * 86400;
+      } else if (timeRange === "overdue30") {
+        timeTo = nowSec - 30 * 86400;
+      } else if (timeRange === "this_year") {
+        const y = new Date().getFullYear();
+        timeFrom = Math.floor(new Date(y, 0, 1).getTime() / 1000);
+      }
+
+      return {
+        query: query.trim() || undefined,
+        search_content: searchContent,
+        only_duplicates: onlyDuplicates || undefined,
+        category: category || undefined,
+        location_status: locationStatus || undefined,
+        source_account: sourceAccount || undefined,
+        source_channel: sourceChannel || undefined,
+        source_label: sourceLabel || undefined,
+        tag: tag || undefined,
+        time_from: timeFrom,
+        time_to: timeTo,
+        sort_by: sortBy,
+        sort_dir: sortDir,
+        limit: overrideLimit ?? PAGE_SIZE,
+        offset: overrideOffset ?? page * PAGE_SIZE,
+      };
+    },
     [
       query,
       searchContent,
+      onlyDuplicates,
+      timeRange,
       category,
       locationStatus,
       sourceAccount,
@@ -126,14 +192,51 @@ export function ExplorerView({
   }, [buildFilter, onNotify]);
 
   useEffect(() => {
-    const timer = setTimeout(runSearch, 120);
+    const timer = setTimeout(runSearch, 110);
     return () => clearTimeout(timer);
   }, [runSearch, refreshSignal]);
 
   useEffect(() => {
     setPage(0);
     setSelectedIds(new Set());
-  }, [query, searchContent, category, locationStatus, sourceAccount, sourceChannel, sourceLabel, tag, sortBy, sortDir]);
+  }, [
+    query,
+    searchContent,
+    onlyDuplicates,
+    timeRange,
+    category,
+    locationStatus,
+    sourceAccount,
+    sourceChannel,
+    sourceLabel,
+    tag,
+    sortBy,
+    sortDir,
+  ]);
+
+  const hasActiveFilters = Boolean(
+    query.trim() ||
+      onlyDuplicates ||
+      timeRange !== "all" ||
+      category ||
+      locationStatus ||
+      sourceAccount ||
+      sourceChannel ||
+      sourceLabel ||
+      tag
+  );
+
+  const resetAllFilters = () => {
+    setQuery("");
+    setOnlyDuplicates(false);
+    setTimeRange("all");
+    setCategory("");
+    setLocationStatus("");
+    setSourceAccount("");
+    setSourceChannel("");
+    setSourceLabel("");
+    setTag("");
+  };
 
   const openInspector = async (file: FileRecord) => {
     setInspectFile(file);
@@ -175,6 +278,33 @@ export function ExplorerView({
       onNotify(`保存失败：${String(err)}`, "error");
     } finally {
       setSavingMeta(false);
+    }
+  };
+
+  const handleArchiveSingle = async (file: FileRecord) => {
+    setBatchRunning(true);
+    try {
+      const res = await api.executeArchive(0, undefined, [file.id]);
+      onNotify(
+        `已归档「${file.file_name}」（移出 ${res.moved_count}，跳过重复 ${res.skipped_duplicate_count}）`,
+        res.failed_count > 0 ? "error" : "success"
+      );
+      setInspectFile(null);
+      await runSearch();
+      onDataChanged();
+    } catch (err) {
+      onNotify(`归档失败：${String(err)}`, "error");
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const handleCopyPath = async (p: string) => {
+    try {
+      await navigator.clipboard.writeText(p);
+      onNotify("已复制文件路径到剪贴板", "info");
+    } catch {
+      onNotify("复制路径失败", "error");
     }
   };
 
@@ -296,8 +426,8 @@ export function ExplorerView({
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="card" style={{ padding: 14 }}>
+      {/* Filter Bar + Quick Time & Duplicate Chips */}
+      <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
         <div className="filter-bar">
           <div className="search-input-wrap">
             <Search size={15} />
@@ -398,6 +528,50 @@ export function ExplorerView({
             <option value="file_name:asc">文件名 A-Z</option>
           </select>
         </div>
+
+        <div className="chip-row">
+          <span style={{ fontSize: 11.5, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <Clock size={12} /> 时间快捷筛选：
+          </span>
+          {(
+            [
+              { id: "all", label: "全部时间" },
+              { id: "7d", label: "近 7 天" },
+              { id: "30d", label: "近 30 天" },
+              { id: "overdue30", label: "30 天前（超期）" },
+              { id: "this_year", label: "今年" },
+            ] as { id: TimeRangeKey; label: string }[]
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`filter-chip ${timeRange === item.id ? "active" : ""}`}
+              onClick={() => setTimeRange(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            className={`filter-chip ${onlyDuplicates ? "active" : ""}`}
+            onClick={() => setOnlyDuplicates((v) => !v)}
+          >
+            <CopyCheck size={12} />
+            仅看重复文件
+          </button>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="filter-chip"
+              onClick={resetAllFilters}
+            >
+              <RotateCcw size={12} />
+              重置筛选
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Results Table */}
@@ -450,14 +624,14 @@ export function ExplorerView({
                         style={{ cursor: "pointer" }}
                         onClick={() => openInspector(f)}
                       >
-                        {f.file_name}
+                        {highlightText(f.file_name, query)}
                       </span>
                       {f.match_snippet ? (
                         <span
                           className="match-snippet"
                           title={f.match_snippet}
                         >
-                          正文命中：{f.match_snippet}
+                          正文命中：{highlightText(f.match_snippet, query)}
                         </span>
                       ) : (
                         <span className="file-path-sub" title={f.current_path}>
@@ -627,7 +801,7 @@ export function ExplorerView({
             </div>
 
             <div className="inspector-body">
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   className="btn btn-primary btn-sm"
                   style={{ flex: 1 }}
@@ -650,7 +824,25 @@ export function ExplorerView({
                 >
                   <FolderOpen size={14} /> 定位目录
                 </button>
+                <button
+                  className="btn btn-sm"
+                  title="复制完整路径"
+                  onClick={() => handleCopyPath(inspectFile.current_path)}
+                >
+                  <Copy size={14} />
+                </button>
               </div>
+
+              {inspectFile.location_status === "qq" && (
+                <button
+                  className="btn btn-sm"
+                  disabled={batchRunning}
+                  onClick={() => handleArchiveSingle(inspectFile)}
+                >
+                  <Archive size={14} />
+                  立即归档此文件到独立文件库
+                </button>
+              )}
 
               {/* Inline Preview Box */}
               <div className="form-row">
@@ -691,7 +883,17 @@ export function ExplorerView({
                 <span className="meta-v">{inspectFile.source_channel}</span>
                 <span className="meta-k">重复副本</span>
                 <span className="meta-v">
-                  {previewData ? `共 ${previewData.duplicate_count} 份` : "—"}
+                  {previewData ? (
+                    previewData.duplicate_count > 0 ? (
+                      <span className="badge badge-dup">
+                        额外存在 {previewData.duplicate_count} 份相同副本
+                      </span>
+                    ) : (
+                      "唯一文件（无重复）"
+                    )
+                  ) : (
+                    "—"
+                  )}
                 </span>
                 <span className="meta-k">SHA-256</span>
                 <span

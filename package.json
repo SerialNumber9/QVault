@@ -1,7 +1,7 @@
 {
   "name": "qvault",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "QVault — QQNT / 传统 QQ / TIM 聊天文件自动归档、全文检索与硬链接无损去重管家",
   "type": "module",
   "scripts": {

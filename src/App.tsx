@@ -12,6 +12,7 @@ import { Sidebar } from "./components/Sidebar";
 import type {
   AppSettings,
   DashboardStats,
+  ExplorerPreset,
   LiveWatcherStatus,
   NavTab,
   QqDetectionResult,
@@ -53,6 +54,7 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<TaskProgress | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [explorerPreset, setExplorerPreset] = useState<ExplorerPreset | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -196,6 +198,15 @@ export function App() {
     };
   }, [handleScan, notify, refreshOverview]);
 
+  const handleOpenExplorer = useCallback((preset: ExplorerPreset) => {
+    setExplorerPreset(preset);
+    setActiveTab("explorer");
+  }, []);
+
+  const handleClearPreset = useCallback(() => {
+    setExplorerPreset(null);
+  }, []);
+
   const handleDataChanged = useCallback(async () => {
     await refreshOverview();
     setRefreshSignal((n) => n + 1);
@@ -282,6 +293,7 @@ export function App() {
               scanning={scanning}
               onScan={handleScan}
               onNavigate={setActiveTab}
+              onOpenExplorer={handleOpenExplorer}
               onRefresh={refreshOverview}
               onNotify={notify}
             />
@@ -289,6 +301,8 @@ export function App() {
           {activeTab === "explorer" && (
             <ExplorerView
               refreshSignal={refreshSignal}
+              preset={explorerPreset}
+              onClearPreset={handleClearPreset}
               onDataChanged={handleDataChanged}
               onNotify={notify}
             />
@@ -334,6 +348,7 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         effectiveTheme={effectiveTheme}
         onNavigate={setActiveTab}
+        onOpenExplorer={handleOpenExplorer}
         onScan={handleScan}
         onToggleTheme={handleToggleTheme}
         onNotify={notify}

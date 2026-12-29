@@ -86,6 +86,7 @@ export interface AppSettings {
 export interface SearchFilter {
   query?: string;
   search_content?: boolean;
+  only_duplicates?: boolean;
   category?: string;
   location_status?: string;
   source_account?: string;
@@ -119,6 +120,13 @@ export interface CategoryStat {
   total_size: number;
 }
 
+export interface ChannelStat {
+  channel: string;
+  label: string;
+  count: number;
+  total_size: number;
+}
+
 export interface MonthlyStat {
   month: string;
   qq_bytes: number;
@@ -141,6 +149,7 @@ export interface DashboardStats {
   duplicate_reclaimable_size: number;
   content_indexed_files: number;
   categories: CategoryStat[];
+  channels: ChannelStat[];
   monthly_trend: MonthlyStat[];
   top_largest_files: FileRecord[];
   last_scan_at: number | null;
@@ -219,6 +228,17 @@ export interface MigrationBatch {
   status: string;
 }
 
+export interface MigrationItemDetail {
+  id: number;
+  file_id: number | null;
+  src_path: string;
+  dst_path: string;
+  size_bytes: number;
+  action: string;
+  status: string;
+  error_msg: string | null;
+}
+
 export interface RollbackResult {
   batch_id: string;
   restored_count: number;
@@ -243,6 +263,7 @@ export interface DuplicateGroup {
   size_bytes: number;
   reclaimable_bytes: number;
   category: string;
+  is_cross_volume: boolean;
   items: DuplicateItem[];
 }
 
@@ -302,6 +323,14 @@ export interface LiveWatcherStatus {
   active: boolean;
   watched_dirs: number;
   last_event_file: string | null;
+}
+
+export interface ExplorerPreset {
+  query?: string;
+  category?: string;
+  location_status?: string;
+  source_channel?: string;
+  only_duplicates?: boolean;
 }
 
 export type NavTab =

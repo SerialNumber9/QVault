@@ -206,6 +206,7 @@ impl AppSettings {
 pub struct SearchFilter {
     pub query: Option<String>,
     pub search_content: Option<bool>,
+    pub only_duplicates: Option<bool>,
     pub category: Option<String>,
     pub location_status: Option<String>, // "all" | "qq" | "archived" | "quarantined"
     pub source_account: Option<String>,
@@ -243,6 +244,14 @@ pub struct CategoryStat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelStat {
+    pub channel: String,
+    pub label: String,
+    pub count: usize,
+    pub total_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonthlyStat {
     pub month: String,
     pub qq_bytes: u64,
@@ -266,6 +275,7 @@ pub struct DashboardStats {
     pub duplicate_reclaimable_size: u64,
     pub content_indexed_files: usize,
     pub categories: Vec<CategoryStat>,
+    pub channels: Vec<ChannelStat>,
     pub monthly_trend: Vec<MonthlyStat>,
     pub top_largest_files: Vec<FileRecord>,
     pub last_scan_at: Option<i64>,
@@ -351,6 +361,18 @@ pub struct MigrationBatch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationItemDetail {
+    pub id: i64,
+    pub file_id: Option<i64>,
+    pub src_path: String,
+    pub dst_path: String,
+    pub size_bytes: u64,
+    pub action: String,
+    pub status: String,
+    pub error_msg: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackResult {
     pub batch_id: String,
     pub restored_count: usize,
@@ -377,6 +399,7 @@ pub struct DuplicateGroup {
     pub size_bytes: u64,
     pub reclaimable_bytes: u64,
     pub category: String,
+    pub is_cross_volume: bool,
     pub items: Vec<DuplicateItem>,
 }
 

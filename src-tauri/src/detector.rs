@@ -193,6 +193,16 @@ pub fn detect_qq_storage(
         }
     }
 
+    if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+        candidates.push((
+            PathBuf::from(&local_appdata)
+                .join("Tencent")
+                .join("QQNT")
+                .join("Data"),
+            "LocalAppData QQNT 数据目录".to_string(),
+        ));
+    }
+
     // 3. macOS QQNT / QQ container paths
     #[cfg(target_os = "macos")]
     {
@@ -315,39 +325,89 @@ pub fn discover_accounts_under_root(
     accounts
 }
 
+fn infer_account_id_from_direct_leaf(dir: &Path) -> String {
+    let skip_names = [
+        "filerecv",
+        "mobilefile",
+        "video",
+        "nt_data",
+        "nt_qq",
+        "tencent files",
+        "qq files",
+    ];
+    for ancestor in dir.ancestors().skip(1) {
+        if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if !skip_names.contains(&lower.as_str()) {
+                return name.to_string();
+            }
+        }
+    }
+    dir.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "custom".to_string())
+}
+
 fn inspect_account_dir(
     dir: &Path,
     account_aliases: &HashMap<String, String>,
 ) -> Option<DetectedAccount> {
-    let account_id = dir
+    let dir_name = dir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown".to_string());
-
-    let nt_root = dir.join("nt_qq");
-    let nt_file_recv = nt_root.join("nt_data").join("FileRecv");
-    let nt_video = nt_root.join("nt_data").join("Video");
-    let legacy_file_recv = dir.join("FileRecv");
-    let legacy_video = dir.join("Video");
+    let dir_name_lower = dir_name.to_ascii_lowercase();
 
     let mut file_dirs: Vec<String> = Vec::new();
     let mut video_dirs: Vec<String> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
 
-    for fcand in [&nt_file_recv, &legacy_file_recv] {
-        if fcand.is_dir() {
-            let norm = normalize_windows_path(fcand);
-            if seen_paths.insert(norm.to_ascii_lowercase()) {
-                file_dirs.push(norm);
+    // Handle users directly pointing a custom root at FileRecv / MobileFile / Video
+    let (account_id, root_dir, is_direct_leaf) =
+        if dir_name_lower == "filerecv" || dir_name_lower == "mobilefile" {
+            let norm = normalize_windows_path(dir);
+            seen_paths.insert(norm.to_ascii_lowercase());
+            file_dirs.push(norm);
+            (
+                infer_account_id_from_direct_leaf(dir),
+                dir.to_path_buf(),
+                true,
+            )
+        } else if dir_name_lower == "video" {
+            let norm = normalize_windows_path(dir);
+            seen_paths.insert(norm.to_ascii_lowercase());
+            video_dirs.push(norm);
+            (
+                infer_account_id_from_direct_leaf(dir),
+                dir.to_path_buf(),
+                true,
+            )
+        } else {
+            (dir_name, dir.to_path_buf(), false)
+        };
+
+    let nt_root = root_dir.join("nt_qq");
+    if !is_direct_leaf {
+        let nt_file_recv = nt_root.join("nt_data").join("FileRecv");
+        let nt_video = nt_root.join("nt_data").join("Video");
+        let legacy_file_recv = root_dir.join("FileRecv");
+        let legacy_video = root_dir.join("Video");
+
+        for fcand in [&nt_file_recv, &legacy_file_recv] {
+            if fcand.is_dir() {
+                let norm = normalize_windows_path(fcand);
+                if seen_paths.insert(norm.to_ascii_lowercase()) {
+                    file_dirs.push(norm);
+                }
             }
         }
-    }
 
-    for vcand in [&nt_video, &legacy_video] {
-        if vcand.is_dir() {
-            let norm = normalize_windows_path(vcand);
-            if seen_paths.insert(norm.to_ascii_lowercase()) {
-                video_dirs.push(norm);
+        for vcand in [&nt_video, &legacy_video] {
+            if vcand.is_dir() {
+                let norm = normalize_windows_path(vcand);
+                if seen_paths.insert(norm.to_ascii_lowercase()) {
+                    video_dirs.push(norm);
+                }
             }
         }
     }
@@ -356,11 +416,13 @@ fn inspect_account_dir(
         return None;
     }
 
-    let full_lower = dir.to_string_lossy().to_ascii_lowercase();
-    let version = if nt_root.is_dir() {
+    let full_lower = root_dir.to_string_lossy().to_ascii_lowercase();
+    let version = if nt_root.is_dir() || full_lower.contains("nt_qq") {
         "qqnt".to_string()
     } else if full_lower.contains("\\tim\\") || full_lower.contains("/tim/") {
         "tim".to_string()
+    } else if is_direct_leaf {
+        "custom".to_string()
     } else {
         "legacy".to_string()
     };

@@ -121,6 +121,7 @@ pub fn find_duplicates(db: &Database, scope: &str) -> Result<DedupSummary, Strin
         });
 
         let mut seen_phys: HashSet<PhysicalFileId> = HashSet::new();
+        let mut seen_volumes: HashSet<u64> = HashSet::new();
         let mut distinct_phys_count = 0usize;
         let mut items: Vec<DuplicateItem> = Vec::with_capacity(records.len());
 
@@ -128,6 +129,7 @@ pub fn find_duplicates(db: &Database, scope: &str) -> Result<DedupSummary, Strin
             let phys = get_physical_file_id(Path::new(&r.current_path));
             let already_hardlinked = match phys {
                 Some(pid) => {
+                    seen_volumes.insert(pid.volume);
                     if seen_phys.insert(pid) {
                         distinct_phys_count += 1;
                         false
@@ -176,6 +178,7 @@ pub fn find_duplicates(db: &Database, scope: &str) -> Result<DedupSummary, Strin
             size_bytes,
             reclaimable_bytes: group_reclaimable,
             category,
+            is_cross_volume: seen_volumes.len() > 1,
             items,
         });
     }
@@ -256,11 +259,23 @@ pub fn cleanup_duplicates(
             continue;
         };
 
+        let src = Path::new(&rec.current_path);
+        let src_volume = get_physical_file_id(src).map(|p| p.volume);
         let survivor_path = rec.sha256.as_ref().and_then(|h| {
-            survivors_by_hash
-                .get(h)
-                .and_then(|v| v.first())
-                .map(|r| PathBuf::from(&r.current_path))
+            survivors_by_hash.get(h).and_then(|v| {
+                if action == "hardlink" {
+                    if let Some(sv) = src_volume {
+                        if let Some(same_vol) = v.iter().find(|cand| {
+                            get_physical_file_id(Path::new(&cand.current_path))
+                                .map(|p| p.volume == sv)
+                                .unwrap_or(false)
+                        }) {
+                            return Some(PathBuf::from(&same_vol.current_path));
+                        }
+                    }
+                }
+                v.first().map(|r| PathBuf::from(&r.current_path))
+            })
         });
 
         let Some(keep_path) = survivor_path else {
@@ -272,7 +287,6 @@ pub fn cleanup_duplicates(
             continue;
         };
 
-        let src = Path::new(&rec.current_path);
         if !src.exists() {
             let _ = db.delete_file_record(rec.id);
             continue;

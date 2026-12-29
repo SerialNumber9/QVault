@@ -5,6 +5,7 @@
 **专为 QQNT (QQ 9.9+) / 经典 PC QQ / TIM 打造的本地桌面端聊天文件自动归档、正文全文检索、硬链接无损去重与空间体检工具**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-0099FF.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-0099FF.svg)](https://github.com/SerialNumber9/QVault/releases)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
@@ -68,24 +69,24 @@ QQ 桌面端长期把不同群聊、好友和手机互传（`MobileFile`）的�
 
 ## 核心功能一览
 
-1. **全客户端自动识别**：支持 Windows **QQNT 9.9+**、**经典 PC QQ**、**TIM 办公版** 及 macOS QQ 目录，自动处理自定义迁移路径与双 `FileRecv` 共存结构。
+1. **全客户端自动识别**：支持 Windows **QQNT 9.9+**、**经典 PC QQ**、**TIM 办公版** 及 macOS QQ 目录，支持直接指定 `FileRecv` / `MobileFile` 叶子目录与双 `FileRecv` 共存结构。
 2. **安全超期归档引擎**：
-   - 严格操作白名单：`FileRecv` / `FileRecv\MobileFile` / `nt_qq\nt_data\FileRecv` 及可选 `nt_qq\nt_data\Video`。
+   - 严格操作白名单：`FileRecv` / `FileRecv\MobileFile` / `nt_qq\nt_data\FileRecv` 及可选 `nt_qq\nt_data\Video`，支持按 **QQ 账号** 与 **来源渠道** 精确筛选归档。
    - 支持 5 种自定义归档模板：`类型/年月`、`年月/类型`、`QQ账号/类型/年月`、`来源分组/年月`、`仅按年月`。
-   - 归档后自动维护 `qvault_manifest.json` 可移植清单；支持 Dry-Run 预览、一键勾选非重复项、自动清理空子目录（保护 `FileRecv`/`MobileFile`/`Video` 顶层目录）及 **按批次一键回滚**。
+   - 归档后自动维护 `qvault_manifest.json` 可移植清单；支持 Dry-Run 预览、一键勾选非重复项、自动清理空子目录（保护 `FileRecv`/`MobileFile`/`Video` 顶层目录）、**批次文件级明细审计**及 **按批次一键回滚**。
 3. **纯 Rust 正文全文检索（SQLite FTS5）**：
-   - 支持 `.pdf`、`.docx`、`.xlsx`、`.pptx`、`.txt`、`.md`、`.csv`、`.json`、`.xml` 等格式，自动兼容 UTF-8 / UTF-16 / GB18030 编码。
-   - 右侧滑出式**文件详情与预览抽屉**，支持图片内联预览、文档正文预览、重复副本提醒及 CSV 导出。
+   - 支持 `.pdf`、`.docx`、`.xlsx`、`.pptx`、`.txt`、`.md`、`.csv`、`.json`、`.xml` 等格式，自动兼容 UTF-8 / UTF-16 / GB18030 编码，单事务批量入库提速 10x+。
+   - 支持时间快捷胶囊（近 7 天 / 近 30 天 / 30 天前超期 / 今年）、**仅看重复文件**筛选、搜索词高亮、总览页点击分类/渠道一键下钻。
+   - 右侧滑出式**文件详情与预览抽屉**，支持图片内联预览、文档正文预览、一键复制路径、单文件即时归档、重复副本提醒及 CSV 导出。
 4. **两阶段极速哈希 + 三模式去重**：
    - 小文件单次读取直出 SHA-256，大文件先做首/中/尾快速指纹再对碰撞组精确计算。
-   - 支持 **硬链接无损去重**（通过 Windows `GetFileInformationByHandle` / Unix `inode` 自动识别已硬链接文件避免重复统计）、**安全隔离区**（可随时一键还原）与 **系统回收站**。
-5. **智能来源规则 & 可扩展架构**：
-   - 内置学习课件、财务发票、项目合同、压缩包与安装包等自动打标规则，支持自定义关键词/扩展名规则。
-   - 后端 Rust 抽象了 `SourceResolver` Trait（[source_resolver.rs](src-tauri/src/source_resolver.rs)）并在 SQLite 预留 `source_contact`、`source_chat_name`、`source_chat_type` 字段，方便未来平滑扩展聊天来源解析能力。
+   - 支持 **同盘智能主本选择的 NTFS/APFS 硬链接无损去重**（自动识别已硬链接文件与跨盘副本提醒）、**安全隔离区**（可随时一键还原）与 **系统回收站**。
+5. **QQ / QQNT 安全缓存瘦身 & 智能规则**：
+   - 严格白名单清理 `nt_temp`、`nt_data\Cache`、`nt_data\Log`、`CrashDump`、`Upgrade`、`AppWebCache` 等可重建缓存，规范化路径硬拦截 `nt_db` / `FileRecv` / `MobileFile`。
+   - 内置学习课件、财务发票、项目合同、压缩包与安装包等自动打标规则；后端 Rust 抽象 `SourceResolver` Trait（[source_resolver.rs](src-tauri/src/source_resolver.rs)）并预留 `source_contact`、`source_chat_name`、`source_chat_type` 字段。
 6. **自动化与桌面集成**：
-   - 基于 `notify` 的原生文件系统**实时监听**（防抖增量建索引）。
-   - 后台定时归档（每 6 小时 / 每天定时 / 每周定时）。
-   - Windows 系统托盘常驻、开机静默自启（`--minimized`）、全局快捷键（`Ctrl+K` / `F5` / `Esc`）。
+   - 基于 `notify` 的原生文件系统**单文件秒级实时监听**（小批量变更直接单文件增量索引，无需全量重扫）。
+   - 后台定时归档（每 6 小时 / 每天定时 / 每周定时）、Windows 系统托盘常驻、开机静默自启（`--minimized`）、全局快捷键（`Ctrl+K` / `F5` / `Esc`）。
 
 ---
 

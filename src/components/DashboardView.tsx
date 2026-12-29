@@ -19,6 +19,7 @@ import type {
   AppSettings,
   CacheFolderItem,
   DashboardStats,
+  ExplorerPreset,
   NavTab,
   QqDetectionResult,
 } from "../types";
@@ -36,6 +37,7 @@ interface DashboardViewProps {
   scanning: boolean;
   onScan: () => void;
   onNavigate: (tab: NavTab) => void;
+  onOpenExplorer: (preset: ExplorerPreset) => void;
   onRefresh: () => void;
   onNotify: (msg: string, type?: "info" | "success" | "error") => void;
 }
@@ -47,6 +49,7 @@ export function DashboardView({
   scanning,
   onScan,
   onNavigate,
+  onOpenExplorer,
   onRefresh,
   onNotify,
 }: DashboardViewProps) {
@@ -157,9 +160,13 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* 4 KPI Cards */}
+      {/* 4 KPI Cards (Interactive Drill-Down) */}
       <div className="stats-grid">
-        <div className="stat-card" onClick={() => onNavigate("explorer")}>
+        <div
+          className="stat-card"
+          title="点击查看全部 QQ 原目录文件"
+          onClick={() => onOpenExplorer({ location_status: "qq" })}
+        >
           <div className="stat-top">
             <span>QQ 原目录文件</span>
             <HardDrive size={16} color="#0099ff" />
@@ -173,7 +180,11 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="stat-card" onClick={() => onNavigate("archive")}>
+        <div
+          className="stat-card"
+          title="点击前往超期文件自动归档"
+          onClick={() => onNavigate("archive")}
+        >
           <div className="stat-top">
             <span>
               超期待移出 (&gt;{settings?.overdue_days ?? 30}天)
@@ -188,7 +199,11 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="stat-card" onClick={() => onNavigate("explorer")}>
+        <div
+          className="stat-card"
+          title="点击查看全部已归档文件"
+          onClick={() => onOpenExplorer({ location_status: "archived" })}
+        >
           <div className="stat-top">
             <span>已归档文件库</span>
             <Database size={16} color="#00b8a9" />
@@ -201,7 +216,11 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="stat-card" onClick={() => onNavigate("dedup")}>
+        <div
+          className="stat-card"
+          title="点击前往硬链接无损去重中心"
+          onClick={() => onNavigate("dedup")}
+        >
           <div className="stat-top">
             <span>可无损去重空间</span>
             <CopyCheck size={16} color="#ff4d4f" />
@@ -221,7 +240,7 @@ export function DashboardView({
           <div className="card-header">
             <h3 className="card-title">
               <BarChart3 size={16} color="var(--accent)" />
-              近 12 个月 QQ 文件增长趋势
+              近 {Math.max(1, monthly.length)} 个月 QQ 文件增长趋势
             </h3>
             <div style={{ display: "flex", gap: 12, fontSize: 11.5, color: "var(--text-muted)" }}>
               <span>
@@ -238,14 +257,14 @@ export function DashboardView({
           {monthly.length > 0 ? (
             <div style={{ width: "100%", overflowX: "auto" }}>
               <svg
-                viewBox={`0 0 ${Math.max(420, monthly.length * 44)} 185`}
+                viewBox={`0 0 ${Math.max(420, monthly.length * 40 + 24)} 185`}
                 style={{ width: "100%", height: 185, display: "block" }}
               >
                 {[0.25, 0.5, 0.75, 1].map((ratio) => (
                   <line
                     key={ratio}
                     x1={8}
-                    x2={Math.max(420, monthly.length * 44) - 8}
+                    x2={Math.max(420, monthly.length * 40 + 24) - 8}
                     y1={150 - ratio * 124}
                     y2={150 - ratio * 124}
                     stroke="var(--border)"
@@ -257,8 +276,8 @@ export function DashboardView({
                   const totalH = Math.max(4, (total / maxMonthBytes) * 122);
                   const archH = total > 0 ? (m.archived_bytes / total) * totalH : 0;
                   const qqH = totalH - archH;
-                  const x = 18 + idx * 42;
-                  const barW = 22;
+                  const x = 16 + idx * 40;
+                  const barW = 20;
                   return (
                     <g key={m.month}>
                       <title>
@@ -288,7 +307,7 @@ export function DashboardView({
                         x={x + barW / 2}
                         y={170}
                         textAnchor="middle"
-                        fontSize="10.5"
+                        fontSize="10"
                         fill="var(--text-muted)"
                       >
                         {m.month.slice(2)}
@@ -309,7 +328,7 @@ export function DashboardView({
           <div className="card-header">
             <h3 className="card-title">
               <ShieldCheck size={16} color="var(--qq-teal)" />
-              存储归档健康度
+              存储归档健康度 & 渠道分布
             </h3>
             <span className="tag-pill">
               总纳管 {formatBytes(stats?.total_size ?? 0)}
@@ -317,7 +336,7 @@ export function DashboardView({
           </div>
 
           <div className="ring-layout">
-            <svg width="132" height="132" viewBox="0 0 132 132">
+            <svg width="124" height="124" viewBox="0 0 132 132">
               <circle
                 cx="66"
                 cy="66"
@@ -408,20 +427,44 @@ export function DashboardView({
                 </span>
                 <strong className="num">{formatBytes(quarantineBytes)}</strong>
               </div>
-              <div
-                style={{
-                  marginTop: 6,
-                  paddingTop: 8,
-                  borderTop: "1px dashed var(--border)",
-                  fontSize: 12,
-                  color: "var(--text-muted)",
-                }}
-              >
-                {settings?.auto_archive_schedule &&
-                settings.auto_archive_schedule !== "off"
-                  ? `已启用定时自动归档 (${settings.auto_archive_schedule})`
-                  : "提示：可在设置中开启「实时监听」或「定时自动归档」"}
-              </div>
+
+              {stats && stats.channels && stats.channels.length > 0 && (
+                <div className="channel-grid" style={{ marginTop: 4 }}>
+                  {stats.channels.slice(0, 4).map((ch) => (
+                    <button
+                      key={ch.channel}
+                      type="button"
+                      className="channel-tile"
+                      title={`点击按「${ch.label}」筛选检索`}
+                      onClick={() =>
+                        onOpenExplorer({ source_channel: ch.channel })
+                      }
+                    >
+                      <span
+                        style={{
+                          fontSize: 11,
+                          color: "var(--text-muted)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {ch.label}
+                      </span>
+                      <span
+                        className="num"
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        {formatBytes(ch.total_size)} · {ch.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -437,7 +480,7 @@ export function DashboardView({
             </h3>
             <button
               className="btn btn-sm"
-              onClick={() => onNavigate("explorer")}
+              onClick={() => onOpenExplorer({})}
             >
               全部文件
             </button>
@@ -515,9 +558,10 @@ export function DashboardView({
           </div>
           <p className="form-hint" style={{ marginTop: 0, marginBottom: 10 }}>
             仅扫描 <code>nt_temp</code>、<code>nt_data\Cache</code>、
-            <code>AppWebCache</code>、<code>Log</code>{" "}
-            等可安全重建的临时目录，绝不触碰 <code>nt_db</code> 聊天记录与{" "}
-            <code>FileRecv</code> 接收文件。
+            <code>CrashDump</code>、<code>Upgrade</code>、
+            <code>AppWebCache</code>{" "}
+            等可安全重建的临时目录，绝不触碰 <code>nt_db</code>、
+            <code>FileRecv</code> 与 <code>MobileFile</code>。
           </p>
 
           {cacheItems === null ? (
@@ -643,7 +687,7 @@ export function DashboardView({
 
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">文件类型空间分布</h3>
+            <h3 className="card-title">文件类型空间分布（点击直达筛选）</h3>
             <span className="tag-pill">
               总计 {stats?.total_files ?? 0} 个文件
             </span>
@@ -658,7 +702,12 @@ export function DashboardView({
                     ? Math.max(2, Math.round((c.total_size / totalCatSize) * 100))
                     : 0;
                 return (
-                  <div key={c.category} className="cat-row">
+                  <div
+                    key={c.category}
+                    className="cat-row clickable"
+                    title={`点击检索全部「${meta.label}」文件`}
+                    onClick={() => onOpenExplorer({ category: c.category })}
+                  >
                     <div className="cat-row-top">
                       <span style={{ fontWeight: 500 }}>
                         {meta.label} ({c.count})

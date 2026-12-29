@@ -12,7 +12,7 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "../api";
-import type { FileRecord, NavTab } from "../types";
+import type { ExplorerPreset, FileRecord, NavTab } from "../types";
 import { formatBytes, getCategoryMeta } from "../utils/format";
 
 interface CommandPaletteProps {
@@ -20,6 +20,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   effectiveTheme: "light" | "dark";
   onNavigate: (tab: NavTab) => void;
+  onOpenExplorer: (preset: ExplorerPreset) => void;
   onScan: () => void;
   onToggleTheme: () => void;
   onNotify: (msg: string, type?: "info" | "success" | "error") => void;
@@ -38,6 +39,7 @@ export function CommandPalette({
   onClose,
   effectiveTheme,
   onNavigate,
+  onOpenExplorer,
   onScan,
   onToggleTheme,
   onNotify,
@@ -157,12 +159,24 @@ export function CommandPalette({
   if (!open) return null;
 
   const qLower = query.trim().toLowerCase();
-  const filteredActions = qLower
-    ? actions.filter(
-        (a) =>
-          a.label.toLowerCase().includes(qLower) ||
-          a.hint.toLowerCase().includes(qLower)
-      )
+  const filteredActions: QuickAction[] = qLower
+    ? [
+        {
+          id: "act_search_explorer",
+          label: `在文件检索中深度搜索「${query.trim()}」`,
+          hint: "FTS5 全文",
+          icon: FolderSearch,
+          run: () => {
+            onClose();
+            onOpenExplorer({ query: query.trim() });
+          },
+        },
+        ...actions.filter(
+          (a) =>
+            a.label.toLowerCase().includes(qLower) ||
+            a.hint.toLowerCase().includes(qLower)
+        ),
+      ]
     : actions;
 
   type PaletteRow =

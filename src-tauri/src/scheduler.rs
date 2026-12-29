@@ -64,7 +64,8 @@ pub fn start_background_scheduler(app_handle: AppHandle) {
                     None,
                     None,
                     None,
-                    "auto",
+                    None,
+                    "scheduled",
                     |_| {},
                 ) {
                     let _ = state.db.set_meta_i64("last_auto_archive_at", now_unix);

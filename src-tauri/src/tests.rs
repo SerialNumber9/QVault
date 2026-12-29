@@ -10,7 +10,7 @@ use crate::extractor::extract_text_for_index;
 use crate::models::{AppSettings, SearchFilter};
 use crate::quarantine::restore_quarantined_files;
 use crate::rules::default_rules;
-use crate::scanner::scan_accounts_and_archive;
+use crate::scanner::{index_single_file_path, scan_accounts_and_archive};
 use crate::scheduler::is_auto_archive_due;
 use encoding_rs::GB18030;
 use std::collections::HashMap;
@@ -168,13 +168,20 @@ fn test_qqnt_full_pipeline_mobilefile_fts5_hardlink_archive_rollback_and_cache_g
     assert_eq!(find_duplicates(&db, "all").unwrap().group_count, 0);
 
     // 5. Overdue Archive + Manifest + Rollback
-    let preview = preview_overdue_archive(&db, &settings, Some(0), None).unwrap();
+    let preview = preview_overdue_archive(&db, &settings, Some(0), None, None).unwrap();
     assert_eq!(preview.total_candidates, 4);
-    let arch = execute_archive(&db, &settings, Some(0), None, None, "manual", |_| {}).unwrap();
+    let arch =
+        execute_archive(&db, &settings, Some(0), None, None, None, "manual", |_| {}).unwrap();
     assert_eq!(arch.moved_count, 3);
     assert_eq!(arch.skipped_duplicate_count, 1);
     assert!(archive_root.join("qvault_manifest.json").exists());
     assert!(tf.join("123456789").join("nt_qq").join("nt_db").join("nt_msg.db").exists());
+
+    // Batch item details inspection
+    let batch_items = db.list_batch_item_details(&arch.batch_id).unwrap();
+    assert_eq!(batch_items.len(), 4);
+    assert!(batch_items.iter().any(|i| i.action == "moved"));
+    assert!(batch_items.iter().any(|i| i.action == "skipped"));
 
     // CSV export
     let csv_path = tmp.path().join("qq_export.csv");
@@ -225,4 +232,101 @@ fn test_templates_scheduler_and_empty_dir_protection() {
     let removed = cleanup_empty_parent_dirs(&[nested.join("a.pdf")]);
     assert_eq!(removed, 1);
     assert!(fr.exists());
+}
+
+#[test]
+fn test_direct_filerecv_root_detection_and_single_file_live_indexer() {
+    let tmp = TempDir::new().unwrap();
+    let tf = create_mock_qqnt_root(tmp.path());
+    let direct_file_recv = tf.join("123456789").join("FileRecv");
+
+    // User picks FileRecv directly as custom root
+    let aliases = HashMap::new();
+    let detected = discover_accounts_under_root(&direct_file_recv, &aliases);
+    assert_eq!(detected.len(), 1);
+    assert_eq!(detected[0].account_id, "123456789");
+    assert_eq!(detected[0].file_dirs.len(), 1);
+
+    // Fast single-file live watcher indexing
+    let archive_root = tmp.path().join("Vault");
+    let db = Database::open(&tmp.path().join("live.db")).unwrap();
+    let settings = AppSettings::default_with_dirs(
+        archive_root.to_string_lossy().to_string(),
+        archive_root.join(".q").to_string_lossy().to_string(),
+    );
+    let rules = default_rules();
+
+    let new_file = direct_file_recv.join("2026_差旅报销发票.txt");
+    fs::write(&new_file, "北京出差高铁电子发票金额860元").unwrap();
+    let indexed = index_single_file_path(&db, &settings, &rules, &new_file, &detected).unwrap();
+    assert!(indexed);
+
+    // Second call without modification should be a fast no-op
+    let indexed_again =
+        index_single_file_path(&db, &settings, &rules, &new_file, &detected).unwrap();
+    assert!(!indexed_again);
+
+    // Verify FTS5 content and auto-applied invoice rule
+    let res = db
+        .search_files(&SearchFilter {
+            query: Some("高铁电子发票".into()),
+            search_content: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.items[0].source_label, "财务/发票");
+    assert!(res.items[0].tags.contains(&"发票".to_string()));
+}
+
+#[test]
+fn test_channel_filter_only_duplicates_channels_stats_and_mobilefile_guard() {
+    let tmp = TempDir::new().unwrap();
+    let tf = create_mock_qqnt_root(tmp.path());
+    let archive_root = tmp.path().join("Vault");
+    let db = Database::open(&tmp.path().join("v2.db")).unwrap();
+
+    let aliases = HashMap::new();
+    let accounts = discover_accounts_under_root(&tf, &aliases);
+    let mut settings = AppSettings::default_with_dirs(
+        archive_root.to_string_lossy().to_string(),
+        archive_root.join(".q").to_string_lossy().to_string(),
+    );
+    settings.overdue_days = 0;
+
+    let rules = default_rules();
+    scan_accounts_and_archive(&db, &settings, &rules, &accounts, |_| {}).unwrap();
+
+    // only_duplicates filter returns the 2 identical copies
+    let dup_only = db
+        .search_files(&SearchFilter {
+            only_duplicates: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(dup_only.total, 2);
+
+    // Dashboard stats includes channels breakdown
+    let stats = db.get_dashboard_stats(0, true).unwrap();
+    assert!(stats.channels.iter().any(|c| c.channel == "qq_file"));
+    assert!(stats.channels.iter().any(|c| c.channel == "mobile_file"));
+    assert!(stats.channels.iter().any(|c| c.channel == "qq_video"));
+
+    // DuplicateGroup carries is_cross_volume (false inside same TempDir)
+    let dup_summary = find_duplicates(&db, "all").unwrap();
+    assert_eq!(dup_summary.group_count, 1);
+    assert!(!dup_summary.groups[0].is_cross_volume);
+
+    // Channel-filtered archive preview for ONLY mobile_file
+    let mobile_preview =
+        preview_overdue_archive(&db, &settings, Some(0), Some("123456789"), Some("mobile_file"))
+            .unwrap();
+    assert_eq!(mobile_preview.total_candidates, 1);
+    assert_eq!(mobile_preview.items[0].file_name, "复习笔记(1).txt");
+
+    // MobileFile directory is also hard-blocked by cache cleaner
+    let mobile_dir = tf.join("123456789").join("FileRecv").join("MobileFile");
+    let blocked = clean_safe_cache_paths(&[mobile_dir.to_string_lossy().to_string()]);
+    assert_eq!(blocked.cleaned_files, 0);
+    assert_eq!(blocked.failed_count, 1);
 }

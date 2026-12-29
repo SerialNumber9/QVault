@@ -115,6 +115,7 @@ where
     let mut newly_indexed = 0usize;
     let mut updated = 0usize;
     let mut newly_created_ids: Vec<i64> = Vec::new();
+    let mut pending_upserts: Vec<UpsertFileInput> = Vec::new();
 
     on_progress(TaskProgress {
         task: "scan".into(),
@@ -152,14 +153,8 @@ where
                     alias,
                     &resolver,
                 ) {
-                    let (id, is_new, _) = db.upsert_scanned_file(&input, scan_ts)?;
                     scanned_qq_files += 1;
-                    if is_new {
-                        newly_indexed += 1;
-                        newly_created_ids.push(id);
-                    } else {
-                        updated += 1;
-                    }
+                    pending_upserts.push(input);
                 }
             }
         }
@@ -190,14 +185,8 @@ where
                         alias,
                         &resolver,
                     ) {
-                        let (id, is_new, _) = db.upsert_scanned_file(&input, scan_ts)?;
                         scanned_qq_files += 1;
-                        if is_new {
-                            newly_indexed += 1;
-                            newly_created_ids.push(id);
-                        } else {
-                            updated += 1;
-                        }
+                        pending_upserts.push(input);
                     }
                 }
             }
@@ -223,15 +212,19 @@ where
             if let Some(input) =
                 build_upsert_input(path, "archived", "archive", "archive", None, &resolver)
             {
-                let (id, is_new, _) = db.upsert_scanned_file(&input, scan_ts)?;
                 scanned_archived_files += 1;
-                if is_new {
-                    newly_indexed += 1;
-                    newly_created_ids.push(id);
-                } else {
-                    updated += 1;
-                }
+                pending_upserts.push(input);
             }
+        }
+    }
+
+    // Batch upsert in a single SQLite transaction for 10x-30x faster bulk indexing
+    for (id, is_new, _) in db.batch_upsert_scanned_files(&pending_upserts, scan_ts)? {
+        if is_new {
+            newly_indexed += 1;
+            newly_created_ids.push(id);
+        } else {
+            updated += 1;
         }
     }
 
@@ -275,12 +268,16 @@ where
         .collect();
 
     let mut hashed_files = 0usize;
-    for (path_str, qhash, maybe_full) in quick_results {
-        if maybe_full.is_some() {
-            hashed_files += 1;
-        }
-        let _ = db.update_file_hashes(&path_str, Some(&qhash), maybe_full.as_deref());
-    }
+    let quick_batch: Vec<(String, Option<String>, Option<String>)> = quick_results
+        .into_iter()
+        .map(|(path_str, qhash, maybe_full)| {
+            if maybe_full.is_some() {
+                hashed_files += 1;
+            }
+            (path_str, Some(qhash), maybe_full)
+        })
+        .collect();
+    let _ = db.batch_update_file_hashes(&quick_batch);
 
     // Stage 2 full SHA-256
     let need_full = db.list_files_needing_full_sha256(SMALL_FULL_SHA_LIMIT)?;
@@ -320,9 +317,11 @@ where
         .collect();
 
     hashed_files += full_results.len();
-    for (path_str, hash) in full_results {
-        let _ = db.update_file_hash(&path_str, &hash);
-    }
+    let full_batch: Vec<(String, Option<String>, Option<String>)> = full_results
+        .into_iter()
+        .map(|(path_str, hash)| (path_str, None, Some(hash)))
+        .collect();
+    let _ = db.batch_update_file_hashes(&full_batch);
 
     // Stage 3 full-text indexing
     let mut content_indexed = 0usize;
@@ -362,12 +361,12 @@ where
             })
             .collect();
 
-        for (id, text) in extracted {
+        for (_, text) in &extracted {
             if text.is_some() {
                 content_indexed += 1;
             }
-            let _ = db.update_file_content(id, text.as_deref());
         }
+        let _ = db.batch_update_file_contents(&extracted);
     }
 
     let mut rules_applied = 0usize;
@@ -405,6 +404,103 @@ where
         rules_applied,
         duration_ms: start.elapsed().as_millis() as u64,
     })
+}
+
+/// Fast incremental indexing of a single newly-arrived or modified file (used by live watcher).
+/// Returns `Ok(true)` if the file was newly indexed or modified and updated in SQLite.
+pub fn index_single_file_path(
+    db: &Database,
+    settings: &AppSettings,
+    rules: &[FileRule],
+    path: &Path,
+    accounts: &[DetectedAccount],
+) -> Result<bool, String> {
+    if !path.is_file() || should_skip_system_file(path) {
+        return Ok(false);
+    }
+
+    let norm_path = normalize_windows_path(path);
+    let norm_lower = norm_path.to_ascii_lowercase();
+    let resolver = FilesystemSourceResolver;
+    let scan_ts = Utc::now().timestamp();
+
+    let mut matched_input: Option<UpsertFileInput> = None;
+    for acc in accounts {
+        let alias = settings
+            .account_aliases
+            .get(&acc.account_id)
+            .map(|s| s.as_str());
+        for fdir in &acc.file_dirs {
+            let dir_lower = fdir.to_ascii_lowercase();
+            if norm_lower.starts_with(&dir_lower) {
+                matched_input =
+                    build_upsert_input(path, "qq", &acc.account_id, "qq_file", alias, &resolver);
+                break;
+            }
+        }
+        if matched_input.is_some() {
+            break;
+        }
+        if settings.include_videos {
+            for vdir in &acc.video_dirs {
+                let dir_lower = vdir.to_ascii_lowercase();
+                if norm_lower.starts_with(&dir_lower) {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    if FileCategory::from_extension(ext) == FileCategory::Video {
+                        matched_input = build_upsert_input(
+                            path,
+                            "qq",
+                            &acc.account_id,
+                            "qq_video",
+                            alias,
+                            &resolver,
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        if matched_input.is_some() {
+            break;
+        }
+    }
+
+    let Some(input) = matched_input else {
+        return Ok(false);
+    };
+
+    let size = input.size_bytes;
+    let ext = input.extension.clone();
+    let (id, is_new, changed) = db.upsert_scanned_file(&input, scan_ts)?;
+    if !is_new && !changed {
+        return Ok(false);
+    }
+
+    if let Ok((qhash, maybe_full)) = compute_quick_hash(path, size) {
+        let full_sha = if maybe_full.is_some() {
+            maybe_full
+        } else if size <= SMALL_FULL_SHA_LIMIT {
+            compute_sha256(path).ok()
+        } else {
+            None
+        };
+        let _ = db.update_file_hashes(&norm_path, Some(&qhash), full_sha.as_deref());
+    }
+
+    if settings.enable_content_index {
+        let text = extract_text_for_index(path, &ext, MAX_CONTENT_INDEX_CHARS);
+        let _ = db.update_file_content(id, text.as_deref());
+    }
+
+    if is_new && !rules.is_empty() {
+        if let Ok(Some(rec)) = db.get_file_by_id(id) {
+            if let Some((new_label, new_tags)) = evaluate_rules_for_file(&rec, rules) {
+                let _ = db.update_file_metadata(id, new_label, Some(new_tags));
+            }
+        }
+    }
+
+    Ok(true)
 }
 
 fn should_skip_system_file(path: &Path) -> bool {

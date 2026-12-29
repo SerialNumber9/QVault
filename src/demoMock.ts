@@ -9,6 +9,7 @@ import type {
   FileRule,
   LiveWatcherStatus,
   MigrationBatch,
+  MigrationItemDetail,
   QqDetectionResult,
   SearchFilter,
   SearchResult,
@@ -212,6 +213,18 @@ export const demoMock = {
     demoSettings = { ...s };
     return { ...demoSettings };
   },
+  resetSettings: async (): Promise<AppSettings> => {
+    demoSettings = {
+      ...demoSettings,
+      overdue_days: 30,
+      move_mode: "move",
+      duplicate_strategy: "skip_keep_source",
+      archive_template: "category_month",
+      enable_content_index: true,
+      enable_live_watcher: true,
+    };
+    return { ...demoSettings };
+  },
   getWatcherStatus: async (): Promise<LiveWatcherStatus> => ({
     active: demoSettings.enable_live_watcher,
     watched_dirs: 3,
@@ -291,7 +304,17 @@ export const demoMock = {
       { category: "code_or_installer", label: "代码与安装包", count: 386, total_size: 860_000_000 },
       { category: "spreadsheet", label: "表格", count: 820, total_size: 500_000_000 },
     ],
+    channels: [
+      { channel: "archive", label: "归档文件库", count: 1920, total_size: 8_640_000_000 },
+      { channel: "qq_file", label: "QQ 接收文件", count: 1712, total_size: 5_640_000_000 },
+      { channel: "qq_video", label: "QQ 聊天视频", count: 252, total_size: 2_820_000_000 },
+      { channel: "mobile_file", label: "手机传文件 (MobileFile)", count: 546, total_size: 1_320_000_000 },
+    ],
     monthly_trend: [
+      { month: "2026-01", qq_bytes: 120_000_000, archived_bytes: 820_000_000, file_count: 240 },
+      { month: "2026-02", qq_bytes: 150_000_000, archived_bytes: 910_000_000, file_count: 275 },
+      { month: "2026-03", qq_bytes: 190_000_000, archived_bytes: 1_060_000_000, file_count: 310 },
+      { month: "2026-04", qq_bytes: 220_000_000, archived_bytes: 1_150_000_000, file_count: 342 },
       { month: "2026-05", qq_bytes: 260_000_000, archived_bytes: 1_240_000_000, file_count: 380 },
       { month: "2026-06", qq_bytes: 340_000_000, archived_bytes: 1_410_000_000, file_count: 425 },
       { month: "2026-07", qq_bytes: 510_000_000, archived_bytes: 1_360_000_000, file_count: 512 },
@@ -315,6 +338,19 @@ export const demoMock = {
     }
     if (filter.source_channel && filter.source_channel !== "all") {
       items = items.filter((f) => f.source_channel === filter.source_channel);
+    }
+    if (filter.only_duplicates) {
+      const counts = new Map<string, number>();
+      for (const f of demoFiles) {
+        if (f.sha256) counts.set(f.sha256, (counts.get(f.sha256) ?? 0) + 1);
+      }
+      items = items.filter((f) => f.sha256 && (counts.get(f.sha256) ?? 0) > 1);
+    }
+    if (filter.time_from) {
+      items = items.filter((f) => f.modified_at >= filter.time_from!);
+    }
+    if (filter.time_to) {
+      items = items.filter((f) => f.modified_at <= filter.time_to!);
     }
     if (filter.query?.trim()) {
       const q = filter.query.trim().toLowerCase();
@@ -409,7 +445,7 @@ export const demoMock = {
       batch_id: "qq-batch-1",
       created_at: now - day,
       mode: "move",
-      trigger_source: "auto",
+      trigger_source: "scheduled",
       overdue_days: 30,
       target_root: "D:\\QVaultArchive",
       moved_count: 168,
@@ -417,6 +453,28 @@ export const demoMock = {
       failed_count: 0,
       total_bytes: 2_140_000_000,
       status: "completed",
+    },
+  ],
+  listBatchItemDetails: async (_batchId: string): Promise<MigrationItemDetail[]> => [
+    {
+      id: 1,
+      file_id: 1,
+      src_path: demoFiles[0].original_path,
+      dst_path: demoFiles[0].current_path,
+      size_bytes: demoFiles[0].size_bytes,
+      action: "moved",
+      status: "done",
+      error_msg: null,
+    },
+    {
+      id: 2,
+      file_id: 5,
+      src_path: demoFiles[4].current_path,
+      dst_path: "D:\\QVaultArchive\\压缩包\\2026-10\\设计资源整合包_v4.zip",
+      size_bytes: demoFiles[4].size_bytes,
+      action: "skipped",
+      status: "done",
+      error_msg: "归档库已存在相同内容文件，已跳过",
     },
   ],
   findDuplicates: async (): Promise<DedupSummary> => ({
@@ -429,6 +487,7 @@ export const demoMock = {
         size_bytes: 468_210_000,
         reclaimable_bytes: 468_210_000,
         category: "archive",
+        is_cross_volume: false,
         items: [
           {
             file_id: 4,
@@ -474,6 +533,15 @@ export const demoMock = {
       file_count: 420,
       size_bytes: 486_000_000,
       safety_note: "QQNT 下载临时缓存与运行残留，清理不影响聊天记录与已接收文件",
+    },
+    {
+      id: "qcache-3",
+      account_name: "主 QQ 号",
+      category_label: "QQNT 崩溃转储日志 (CrashDump)",
+      path: "C:\\Users\\Demo\\Documents\\Tencent Files\\100861234\\nt_qq\\nt_data\\CrashDump",
+      file_count: 14,
+      size_bytes: 215_000_000,
+      safety_note: "QQNT 异常崩溃生成的转储文件 (.dmp)，可安全释放",
     },
   ],
 };

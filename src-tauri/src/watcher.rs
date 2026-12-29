@@ -80,23 +80,20 @@ pub fn reload_live_watcher(app: &AppHandle, shared: &SharedWatcher) {
         return;
     }
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(PathBuf, bool)>();
     let watcher_res = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res {
+            let is_remove = matches!(event.kind, EventKind::Remove(_));
             match event.kind {
                 EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
-                    if let Some(first_path) = event.paths.first() {
-                        let name = first_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_string();
+                    for p in event.paths {
+                        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                         if !name.is_empty()
                             && !name.ends_with(".tmp")
                             && !name.ends_with(".qvault.hl")
                             && !name.ends_with(".qvault.bak")
                         {
-                            let _ = tx.send(name);
+                            let _ = tx.send((p, is_remove));
                         }
                     }
                 }
@@ -126,16 +123,30 @@ pub fn reload_live_watcher(app: &AppHandle, shared: &SharedWatcher) {
     let shared_clone = shared.clone();
     tauri::async_runtime::spawn(async move {
         let mut last_trigger = Instant::now() - Duration::from_secs(60);
-        while let Some(mut latest_name) = rx.recv().await {
+        while let Some((first_path, first_removed)) = rx.recv().await {
+            let mut batch_paths: Vec<PathBuf> = vec![first_path];
+            let mut any_removed = first_removed;
             let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
-            while let Ok(Some(next_name)) = tokio::time::timeout_at(deadline, rx.recv()).await {
-                latest_name = next_name;
+            while let Ok(Some((next_path, next_removed))) =
+                tokio::time::timeout_at(deadline, rx.recv()).await
+            {
+                any_removed |= next_removed;
+                if !batch_paths.contains(&next_path) {
+                    batch_paths.push(next_path);
+                }
             }
 
-            if last_trigger.elapsed() < Duration::from_secs(4) {
+            if last_trigger.elapsed() < Duration::from_secs(3) {
                 continue;
             }
             last_trigger = Instant::now();
+
+            let latest_name = batch_paths
+                .last()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("新文件")
+                .to_string();
 
             if let Ok(mut guard) = shared_clone.lock() {
                 guard.last_event_file = Some(latest_name.clone());
@@ -154,6 +165,34 @@ pub fn reload_live_watcher(app: &AppHandle, shared: &SharedWatcher) {
                     .db
                     .load_rules(rules::default_rules())
                     .unwrap_or_else(|_| rules::default_rules());
+
+                // Fast incremental path for small batches of created/modified files (<15ms)
+                let can_fast_path = !any_removed
+                    && batch_paths.len() <= 8
+                    && batch_paths.iter().all(|p| p.is_file());
+
+                if can_fast_path {
+                    let detection =
+                        detect_qq_storage(&settings.qq_roots, &settings.account_aliases);
+                    let mut indexed_any = false;
+                    for p in &batch_paths {
+                        if let Ok(true) = scanner::index_single_file_path(
+                            &state.db,
+                            &settings,
+                            &active_rules,
+                            p,
+                            &detection.accounts,
+                        ) {
+                            indexed_any = true;
+                        }
+                    }
+                    if indexed_any {
+                        let _ = app_inner.emit("qvault://live-indexed", &latest_name);
+                    }
+                    return;
+                }
+
+                // Fallback to full scan on deletions or large bursts
                 if let Ok(summary) =
                     scanner::scan_and_index(&state.db, &settings, &active_rules, |_| {})
                 {

@@ -16,6 +16,7 @@ import type {
   FileRule,
   LiveWatcherStatus,
   MigrationBatch,
+  MigrationItemDetail,
   QqDetectionResult,
   QuarantineActionResult,
   RollbackResult,
@@ -37,6 +38,12 @@ export const api = {
     isTauriEnv()
       ? invoke<AppSettings>("save_settings", { settings })
       : demoMock.saveSettings(settings),
+  resetSettings: () =>
+    isTauriEnv()
+      ? invoke<AppSettings>("reset_settings")
+      : demoMock.resetSettings(),
+  openDataDir: () =>
+    isTauriEnv() ? invoke<void>("open_data_dir") : Promise.resolve(),
   getWatcherStatus: () =>
     isTauriEnv()
       ? invoke<LiveWatcherStatus>("get_watcher_status")
@@ -95,24 +102,33 @@ export const api = {
     isTauriEnv()
       ? invoke<FilePreviewData>("get_file_preview", { fileId })
       : demoMock.getFilePreview(fileId),
-  previewArchive: (overdueDays?: number, accountFilter?: string) =>
+  previewArchive: (
+    overdueDays?: number,
+    accountFilter?: string,
+    channelFilter?: string
+  ) =>
     isTauriEnv()
       ? invoke<ArchivePreview>("preview_archive", {
           overdueDays: overdueDays ?? null,
           accountFilter:
             accountFilter && accountFilter !== "all" ? accountFilter : null,
+          channelFilter:
+            channelFilter && channelFilter !== "all" ? channelFilter : null,
         })
       : demoMock.previewArchive(overdueDays),
   executeArchive: (
     overdueDays?: number,
     accountFilter?: string,
-    selectedFileIds?: number[]
+    selectedFileIds?: number[],
+    channelFilter?: string
   ) =>
     isTauriEnv()
       ? invoke<ArchiveResult>("execute_archive", {
           overdueDays: overdueDays ?? null,
           accountFilter:
             accountFilter && accountFilter !== "all" ? accountFilter : null,
+          channelFilter:
+            channelFilter && channelFilter !== "all" ? channelFilter : null,
           selectedFileIds: selectedFileIds ?? null,
         })
       : Promise.resolve({
@@ -130,6 +146,10 @@ export const api = {
     isTauriEnv()
       ? invoke<MigrationBatch[]>("list_migration_batches")
       : demoMock.listMigrationBatches(),
+  listBatchItemDetails: (batchId: string) =>
+    isTauriEnv()
+      ? invoke<MigrationItemDetail[]>("list_batch_item_details", { batchId })
+      : demoMock.listBatchItemDetails(batchId),
   rollbackBatch: (batchId: string) =>
     isTauriEnv()
       ? invoke<RollbackResult>("rollback_batch", { batchId })

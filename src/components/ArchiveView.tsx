@@ -2,16 +2,19 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
   CheckCircle2,
+  Eye,
   History,
   Play,
   RefreshCw,
   RotateCcw,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   AppSettings,
   ArchivePreview,
   MigrationBatch,
+  MigrationItemDetail,
   QqDetectionResult,
 } from "../types";
 import {
@@ -40,12 +43,17 @@ export function ArchiveView({
     settings?.overdue_days ?? 30
   );
   const [accountFilter, setAccountFilter] = useState<string>("all");
+  const [channelFilter, setChannelFilter] = useState<string>("all");
   const [preview, setPreview] = useState<ArchivePreview | null>(null);
   const [batches, setBatches] = useState<MigrationBatch[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+
+  const [detailBatch, setDetailBatch] = useState<MigrationBatch | null>(null);
+  const [detailItems, setDetailItems] = useState<MigrationItemDetail[]>([]);
+  const [loadingDetails, setLoadingDetails] = useState(false);
 
   useEffect(() => {
     if (settings) {
@@ -57,7 +65,7 @@ export function ArchiveView({
     setLoading(true);
     try {
       const [p, b] = await Promise.all([
-        api.previewArchive(overdueDays, accountFilter),
+        api.previewArchive(overdueDays, accountFilter, channelFilter),
         api.listMigrationBatches(),
       ]);
       setPreview(p);
@@ -68,7 +76,7 @@ export function ArchiveView({
     } finally {
       setLoading(false);
     }
-  }, [overdueDays, accountFilter, onNotify]);
+  }, [overdueDays, accountFilter, channelFilter, onNotify]);
 
   useEffect(() => {
     loadData();
@@ -90,7 +98,8 @@ export function ArchiveView({
       const res = await api.executeArchive(
         overdueDays,
         accountFilter,
-        Array.from(selectedIds)
+        Array.from(selectedIds),
+        channelFilter
       );
       onNotify(
         `归档完成：移出 ${res.moved_count} 个，复制 ${res.copied_count} 个，跳过重复 ${res.skipped_duplicate_count} 个，清理空目录 ${res.cleaned_empty_dirs} 个`,
@@ -122,6 +131,20 @@ export function ArchiveView({
     }
   };
 
+  const handleOpenBatchDetails = async (batch: MigrationBatch) => {
+    setDetailBatch(batch);
+    setDetailItems([]);
+    setLoadingDetails(true);
+    try {
+      const items = await api.listBatchItemDetails(batch.batch_id);
+      setDetailItems(items);
+    } catch (err) {
+      onNotify(`读取批次明细失败：${String(err)}`, "error");
+    } finally {
+      setLoadingDetails(false);
+    }
+  };
+
   const selectedSize =
     preview?.items
       .filter((i) => selectedIds.has(i.file_id))
@@ -132,7 +155,7 @@ export function ArchiveView({
       <div className="page-header">
         <div>
           <p className="page-desc">
-            将 QQ / TIM 接收目录中超期文件安全迁移至独立归档库，跨盘 SHA-256 校验，每批支持一键回滚
+            将 QQ / TIM 接收目录中超期文件安全迁移至独立归档库，支持按账号与渠道精确筛选，跨盘 SHA-256 校验，每批支持明细审计与一键回滚
           </p>
         </div>
         <div className="header-actions">
@@ -156,10 +179,21 @@ export function ArchiveView({
           >
             <option value="all">全部 QQ 账号</option>
             {detection?.accounts.map((a) => (
-              <option key={a.account_id} value={a.display_name}>
-                {a.display_name}
+              <option key={a.account_id} value={a.account_id}>
+                {a.display_name} ({a.account_id})
               </option>
             ))}
+          </select>
+
+          <select
+            className="select"
+            value={channelFilter}
+            onChange={(e) => setChannelFilter(e.target.value)}
+          >
+            <option value="all">全部渠道</option>
+            <option value="qq_file">QQ 接收文件</option>
+            <option value="mobile_file">手机传文件 (MobileFile)</option>
+            <option value="qq_video">QQ 聊天视频</option>
           </select>
 
           <button className="btn" onClick={loadData} disabled={loading}>
@@ -349,7 +383,7 @@ export function ArchiveView({
         <div className="card-header">
           <h3 className="card-title">
             <History size={16} color="var(--text-secondary)" />
-            历史归档批次（支持一键回滚）
+            历史归档批次（支持明细审计与一键回滚）
           </h3>
         </div>
         {batches.length > 0 ? (
@@ -364,19 +398,22 @@ export function ArchiveView({
                   <th>结果</th>
                   <th>总大小</th>
                   <th>状态</th>
-                  <th style={{ textAlign: "right" }}>回滚</th>
+                  <th style={{ textAlign: "right" }}>操作</th>
                 </tr>
               </thead>
               <tbody>
                 {batches.map((b) => (
                   <tr key={b.batch_id}>
                     <td style={{ fontFamily: "monospace", fontSize: 12 }}>
-                      {b.batch_id}
+                      {b.batch_id.slice(0, 14)}
                     </td>
                     <td className="num">{formatDateTime(b.created_at)}</td>
                     <td>
                       <span className="tag-pill">
-                        {b.trigger_source === "scheduled" ? "定时自动" : "手动"}
+                        {b.trigger_source === "scheduled" ||
+                        b.trigger_source === "auto"
+                          ? "定时自动"
+                          : "手动"}
                       </span>
                     </td>
                     <td>{b.mode === "copy" ? "复制备份" : "安全移出"}</td>
@@ -396,7 +433,14 @@ export function ArchiveView({
                         {b.status === "rolled_back" ? "已回滚" : "已完成"}
                       </span>
                     </td>
-                    <td style={{ textAlign: "right" }}>
+                    <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      <button
+                        className="btn btn-sm"
+                        style={{ marginRight: 6 }}
+                        onClick={() => handleOpenBatchDetails(b)}
+                      >
+                        <Eye size={13} /> 明细
+                      </button>
                       <button
                         className="btn btn-sm"
                         disabled={
@@ -421,6 +465,94 @@ export function ArchiveView({
           </div>
         )}
       </div>
+
+      {/* Batch Detail Audit Modal */}
+      {detailBatch && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setDetailBatch(null)}
+        >
+          <div
+            className="modal-box"
+            style={{ maxWidth: 740, maxHeight: "82vh" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>
+                  归档批次明细审计 · <code>{detailBatch.batch_id}</code>
+                </h3>
+                <div className="form-hint" style={{ marginTop: 3 }}>
+                  执行时间 {formatDateTime(detailBatch.created_at)} · 总计{" "}
+                  {formatBytes(detailBatch.total_bytes)}
+                </div>
+              </div>
+              <button
+                className="btn btn-ghost"
+                onClick={() => setDetailBatch(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ overflowY: "auto", maxHeight: "56vh" }}>
+              {loadingDetails ? (
+                <div className="empty-state">正在加载迁移明细...</div>
+              ) : detailItems.length === 0 ? (
+                <div className="empty-state">暂无明细记录</div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>动作</th>
+                        <th>大小</th>
+                        <th>源路径 → 目标路径</th>
+                        <th>备注</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detailItems.map((it) => (
+                        <tr key={it.id}>
+                          <td>
+                            <span
+                              className={`badge ${
+                                it.action === "moved"
+                                  ? "badge-archived"
+                                  : it.action === "skipped"
+                                  ? "badge-neutral"
+                                  : it.status === "failed"
+                                  ? "badge-dup"
+                                  : "badge-quarantine"
+                              }`}
+                            >
+                              {it.action}
+                            </span>
+                          </td>
+                          <td className="num">{formatBytes(it.size_bytes)}</td>
+                          <td>
+                            <div className="file-path-sub" style={{ maxWidth: 340 }} title={it.src_path}>
+                              源：{it.src_path}
+                            </div>
+                            {it.dst_path && (
+                              <div className="file-path-sub" style={{ maxWidth: 340, color: "var(--accent-text)" }} title={it.dst_path}>
+                                至：{it.dst_path}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                            {it.error_msg ?? it.status}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

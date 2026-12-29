@@ -232,13 +232,18 @@ pub fn preview_overdue_archive(
     settings: &AppSettings,
     overdue_days_override: Option<u32>,
     account_filter: Option<&str>,
+    channel_filter: Option<&str>,
 ) -> Result<ArchivePreview, String> {
     let overdue_days = overdue_days_override.unwrap_or(settings.overdue_days);
     let cutoff_ts = Utc::now().timestamp() - (overdue_days as i64) * 86400;
     let target_root = PathBuf::from(&settings.archive_root);
 
-    let candidates =
-        db.list_overdue_qq_files(cutoff_ts, settings.include_videos, account_filter)?;
+    let candidates = db.list_overdue_qq_files(
+        cutoff_ts,
+        settings.include_videos,
+        account_filter,
+        channel_filter,
+    )?;
 
     let mut items = Vec::with_capacity(candidates.len());
     let mut total_size = 0u64;
@@ -328,11 +333,13 @@ pub fn preview_overdue_archive(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_archive<F>(
     db: &Database,
     settings: &AppSettings,
     overdue_days_override: Option<u32>,
     account_filter: Option<&str>,
+    channel_filter: Option<&str>,
     selected_file_ids: Option<Vec<i64>>,
     trigger_source: &str,
     on_progress: F,
@@ -361,7 +368,12 @@ where
         }
         selected
     } else {
-        db.list_overdue_qq_files(cutoff_ts, settings.include_videos, account_filter)?
+        db.list_overdue_qq_files(
+            cutoff_ts,
+            settings.include_videos,
+            account_filter,
+            channel_filter,
+        )?
     };
 
     let mut seen_ids = HashSet::new();

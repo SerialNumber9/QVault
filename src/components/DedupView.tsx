@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   CopyCheck,
   FolderOpen,
   Link2,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldAlert,
   Trash2,
 } from "lucide-react";
@@ -31,6 +33,7 @@ export function DedupView({
 }: DedupViewProps) {
   const [subTab, setSubTab] = useState<"duplicates" | "quarantine">("duplicates");
   const [scope, setScope] = useState<"all" | "qq" | "archived">("all");
+  const [filterText, setFilterText] = useState("");
   const [summary, setSummary] = useState<DedupSummary | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
@@ -38,6 +41,18 @@ export function DedupView({
 
   const [quarantined, setQuarantined] = useState<FileRecord[]>([]);
   const [qSelectedIds, setQSelectedIds] = useState<Set<number>>(new Set());
+
+  const selectRecommendedDefaults = (res: DedupSummary) => {
+    const defaults = new Set<number>();
+    for (const g of res.groups) {
+      for (const item of g.items) {
+        if (!item.recommended_keep && !item.already_hardlinked) {
+          defaults.add(item.file_id);
+        }
+      }
+    }
+    setSelectedIds(defaults);
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -48,15 +63,7 @@ export function DedupView({
       ]);
       setSummary(res);
       setQuarantined(qFiles);
-      const defaults = new Set<number>();
-      for (const g of res.groups) {
-        for (const item of g.items) {
-          if (!item.recommended_keep && !item.already_hardlinked) {
-            defaults.add(item.file_id);
-          }
-        }
-      }
-      setSelectedIds(defaults);
+      selectRecommendedDefaults(res);
       setQSelectedIds(new Set());
     } catch (err) {
       onNotify(`加载重复文件失败：${String(err)}`, "error");
@@ -140,6 +147,16 @@ export function DedupView({
     }
   };
 
+  const kw = filterText.trim().toLowerCase();
+  const visibleGroups = (summary?.groups ?? []).filter((g) => {
+    if (!kw) return true;
+    return g.items.some(
+      (i) =>
+        i.file_name.toLowerCase().includes(kw) ||
+        i.current_path.toLowerCase().includes(kw)
+    );
+  });
+
   const selectedBytes =
     summary?.groups
       .flatMap((g) => g.items)
@@ -151,7 +168,7 @@ export function DedupView({
       <div className="page-header">
         <div>
           <p className="page-desc">
-            基于 SHA-256 精确识别 QQ 群转发及跨号重复文件，支持 NTFS 硬链接无损去重（保留聊天窗口可打开）与安全隔离区管理
+            基于 SHA-256 精确识别 QQ 群转发及跨号重复文件，支持同盘智能选择主本的 NTFS 硬链接无损去重与安全隔离区管理
           </p>
         </div>
         <div className="header-actions">
@@ -178,7 +195,7 @@ export function DedupView({
 
       {subTab === "duplicates" ? (
         <>
-          <div className="card" style={{ padding: 14 }}>
+          <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
             <div
               style={{
                 display: "flex",
@@ -188,7 +205,7 @@ export function DedupView({
                 flexWrap: "wrap",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <div className="segmented">
                   {[
                     { id: "all", label: "全部联合" },
@@ -240,16 +257,44 @@ export function DedupView({
                 </button>
               </div>
             </div>
+
+            <div className="filter-bar">
+              <div className="search-input-wrap" style={{ maxWidth: 340 }}>
+                <Search size={14} />
+                <input
+                  className="input"
+                  placeholder="按文件名或路径筛选重复分组..."
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                />
+              </div>
+              {summary && summary.groups.length > 0 && (
+                <>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => selectRecommendedDefaults(summary)}
+                  >
+                    智能勾选推荐副本
+                  </button>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    清空勾选
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          {summary && summary.groups.length > 0 ? (
+          {visibleGroups.length > 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {summary.groups.map((g) => {
+              {visibleGroups.map((g) => {
                 const cat = getCategoryMeta(g.category);
                 return (
                   <div key={g.sha256} className="dup-group">
                     <div className="dup-group-head">
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                         <CopyCheck size={15} color="var(--danger)" />
                         <span
                           className="badge"
@@ -262,6 +307,15 @@ export function DedupView({
                           单份 {formatBytes(g.size_bytes)} · SHA-256{" "}
                           {g.sha256.slice(0, 12)}
                         </span>
+                        {g.is_cross_volume && (
+                          <span
+                            className="badge badge-quarantine"
+                            title="该组包含跨盘符副本，跨盘无法建立 NTFS 硬链接，建议使用「移入安全隔离区」"
+                          >
+                            <AlertTriangle size={11} />
+                            跨盘副本 · 建议用隔离区
+                          </span>
+                        )}
                       </div>
                       <span
                         className="num"
@@ -341,8 +395,14 @@ export function DedupView({
             <div className="card">
               <div className="empty-state">
                 <CheckCircle2 size={32} color="var(--qq-teal)" />
-                <strong>当前范围未发现重复文件</strong>
-                <span>所有纳管文件均已去重或处于 NTFS 物理共享状态</span>
+                <strong>
+                  {kw ? "没有匹配筛选词的重复分组" : "当前范围未发现重复文件"}
+                </strong>
+                <span>
+                  {kw
+                    ? "请尝试更换或清空筛选关键词"
+                    : "所有纳管文件均已去重或处于 NTFS 物理共享状态"}
+                </span>
               </div>
             </div>
           )}

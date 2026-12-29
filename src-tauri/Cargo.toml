@@ -1,6 +1,6 @@
 [package]
 name = "qvault"
-version = "1.0.0"
+version = "2.0.0"
 description = "QVault - QQNT / Legacy QQ / TIM chat file archiver, FTS5 full-text search, hard-link deduplication & live watcher desktop app"
 authors = ["SerialNumber9"]
 license = "MIT"

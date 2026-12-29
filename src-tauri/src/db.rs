@@ -1,6 +1,6 @@
 use crate::models::{
-    AppSettings, CategoryStat, DashboardStats, FileCategory, FileRecord, FileRule, MigrationBatch,
-    MonthlyStat, SearchFilter, SearchResult, SourceFacets,
+    AppSettings, CategoryStat, ChannelStat, DashboardStats, FileCategory, FileRecord, FileRule,
+    MigrationBatch, MigrationItemDetail, MonthlyStat, SearchFilter, SearchResult, SourceFacets,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
@@ -380,6 +380,186 @@ impl Database {
         }
     }
 
+    pub fn batch_upsert_scanned_files(
+        &self,
+        inputs: &[UpsertFileInput],
+        scan_ts: i64,
+    ) -> Result<Vec<(i64, bool, bool)>, String> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("开启批量写入事务失败: {}", e))?;
+
+        struct ExistingBatchRow {
+            id: i64,
+            old_size: i64,
+            old_mtime: i64,
+            old_qhash: Option<String>,
+            old_hash: Option<String>,
+        }
+
+        let mut results = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let existing: Option<ExistingBatchRow> = tx
+                .query_row(
+                    "SELECT id, size_bytes, modified_at, quick_hash, sha256 FROM files WHERE current_path = ?1",
+                    params![input.current_path],
+                    |row| {
+                        Ok(ExistingBatchRow {
+                            id: row.get(0)?,
+                            old_size: row.get(1)?,
+                            old_mtime: row.get(2)?,
+                            old_qhash: row.get(3)?,
+                            old_hash: row.get(4)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("查询文件失败: {}", e))?;
+
+            if let Some(ExistingBatchRow {
+                id,
+                old_size,
+                old_mtime,
+                old_qhash,
+                old_hash,
+            }) = existing
+            {
+                let changed = old_size != input.size_bytes as i64 || old_mtime != input.modified_at;
+                let keep_qhash = if changed { None } else { old_qhash };
+                let keep_hash = if changed { None } else { old_hash };
+                let reset_content = if changed { 0i64 } else { 1i64 };
+
+                tx.execute(
+                    "UPDATE files SET
+                        file_name = ?1,
+                        extension = ?2,
+                        category = ?3,
+                        size_bytes = ?4,
+                        quick_hash = ?5,
+                        sha256 = ?6,
+                        modified_at = ?7,
+                        created_at = ?8,
+                        location_status = ?9,
+                        source_account = CASE WHEN source_account = 'archive' AND ?10 != 'archive' THEN ?10 ELSE source_account END,
+                        source_channel = CASE WHEN source_channel = 'archive' AND ?11 != 'archive' THEN ?11 ELSE source_channel END,
+                        source_label = CASE WHEN source_label = '归档库' AND ?12 != '归档库' THEN ?12 ELSE source_label END,
+                        content_indexed = CASE WHEN ?13 = 0 THEN 0 ELSE content_indexed END,
+                        last_seen_at = ?14
+                     WHERE id = ?15",
+                    params![
+                        input.file_name,
+                        input.extension,
+                        input.category,
+                        input.size_bytes as i64,
+                        keep_qhash,
+                        keep_hash,
+                        input.modified_at,
+                        input.created_at,
+                        input.location_status,
+                        input.source_account,
+                        input.source_channel,
+                        input.source_label,
+                        reset_content,
+                        scan_ts,
+                        id,
+                    ],
+                )
+                .map_err(|e| format!("更新文件记录失败: {}", e))?;
+                results.push((id, false, changed));
+            } else {
+                tx.execute(
+                    "INSERT INTO files (
+                        current_path, original_path, file_name, extension, category,
+                        size_bytes, quick_hash, sha256, modified_at, created_at, location_status,
+                        source_account, source_channel, source_label,
+                        source_contact, source_chat_name, source_chat_type,
+                        tags_json, content_text, content_indexed, last_seen_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, '[]', NULL, 0, ?16)",
+                    params![
+                        input.current_path,
+                        input.original_path,
+                        input.file_name,
+                        input.extension,
+                        input.category,
+                        input.size_bytes as i64,
+                        input.modified_at,
+                        input.created_at,
+                        input.location_status,
+                        input.source_account,
+                        input.source_channel,
+                        input.source_label,
+                        input.source_contact,
+                        input.source_chat_name,
+                        input.source_chat_type,
+                        scan_ts,
+                    ],
+                )
+                .map_err(|e| format!("插入文件记录失败: {}", e))?;
+                results.push((tx.last_insert_rowid(), true, true));
+            }
+        }
+
+        tx.commit().map_err(|e| format!("提交批量写入事务失败: {}", e))?;
+        Ok(results)
+    }
+
+    pub fn batch_update_file_hashes(
+        &self,
+        entries: &[(String, Option<String>, Option<String>)],
+    ) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("开启哈希批量更新事务失败: {}", e))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "UPDATE files SET
+                        quick_hash = COALESCE(?1, quick_hash),
+                        sha256 = COALESCE(?2, sha256)
+                     WHERE current_path = ?3",
+                )
+                .map_err(|e| format!("准备哈希更新语句失败: {}", e))?;
+            for (path_str, qhash, sha) in entries {
+                let _ = stmt.execute(params![qhash.as_deref(), sha.as_deref(), path_str]);
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("提交哈希批量更新事务失败: {}", e))?;
+        Ok(())
+    }
+
+    pub fn batch_update_file_contents(
+        &self,
+        entries: &[(i64, Option<String>)],
+    ) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("开启正文批量更新事务失败: {}", e))?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE files SET content_text = ?1, content_indexed = 1 WHERE id = ?2")
+                .map_err(|e| format!("准备正文更新语句失败: {}", e))?;
+            for (id, text) in entries {
+                let _ = stmt.execute(params![text.as_deref(), id]);
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("提交正文批量更新事务失败: {}", e))?;
+        Ok(())
+    }
+
     pub fn remove_unseen_in_statuses(
         &self,
         statuses: &[&str],
@@ -616,6 +796,17 @@ impl Database {
                     values.push(Box::new(pattern.clone()));
                 }
             }
+        }
+
+        if filter.only_duplicates.unwrap_or(false) {
+            clauses.push(
+                "f.sha256 IS NOT NULL AND f.size_bytes > 0 AND f.sha256 IN (
+                    SELECT sha256 FROM files
+                    WHERE location_status IN ('qq', 'archived') AND sha256 IS NOT NULL AND size_bytes > 0
+                    GROUP BY sha256 HAVING COUNT(*) > 1
+                 )"
+                .to_string(),
+            );
         }
 
         if let Some(ref cat) = filter.category {
@@ -878,6 +1069,7 @@ impl Database {
         cutoff_ts: i64,
         include_videos: bool,
         account_filter: Option<&str>,
+        channel_filter: Option<&str>,
     ) -> Result<Vec<FileRecord>, String> {
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         let mut sql = String::from(
@@ -897,6 +1089,12 @@ impl Database {
             if !acc.is_empty() && acc != "all" {
                 sql.push_str(" AND source_account = ?");
                 values.push(Box::new(acc.to_string()));
+            }
+        }
+        if let Some(ch) = channel_filter {
+            if !ch.is_empty() && ch != "all" {
+                sql.push_str(" AND source_channel = ?");
+                values.push(Box::new(ch.to_string()));
             }
         }
         sql.push_str(" ORDER BY modified_at ASC");
@@ -1203,6 +1401,35 @@ impl Database {
         Ok(out)
     }
 
+    pub fn list_batch_item_details(&self, batch_id: &str) -> Result<Vec<MigrationItemDetail>, String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, file_id, src_path, dst_path, size_bytes, action, status, error_msg
+                 FROM migration_items WHERE batch_id = ?1 ORDER BY id ASC LIMIT 500",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![batch_id], |row| {
+                Ok(MigrationItemDetail {
+                    id: row.get(0)?,
+                    file_id: row.get(1)?,
+                    src_path: row.get(2)?,
+                    dst_path: row.get(3)?,
+                    size_bytes: row.get::<_, i64>(4)? as u64,
+                    action: row.get(5)?,
+                    status: row.get(6)?,
+                    error_msg: row.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
     pub fn update_migration_item_status(&self, item_id: i64, status: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         conn.execute(
@@ -1315,6 +1542,40 @@ impl Database {
             }
         }
 
+        let mut channels = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT source_channel, COUNT(*), IFNULL(SUM(size_bytes), 0)
+                     FROM files
+                     WHERE location_status IN ('qq', 'archived')
+                     GROUP BY source_channel
+                     ORDER BY SUM(size_bytes) DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let ch: String = row.get(0)?;
+                    let label = match ch.as_str() {
+                        "qq_file" => "QQ 接收文件",
+                        "mobile_file" => "手机传文件 (MobileFile)",
+                        "qq_video" => "QQ 聊天视频",
+                        "archive" => "归档文件库",
+                        _ => "其他来源",
+                    };
+                    Ok(ChannelStat {
+                        channel: ch,
+                        label: label.to_string(),
+                        count: row.get::<_, i64>(1)? as usize,
+                        total_size: row.get::<_, i64>(2)? as u64,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                channels.push(r.map_err(|e| e.to_string())?);
+            }
+        }
+
         let mut monthly_trend = Vec::new();
         {
             let mut stmt = conn
@@ -1390,6 +1651,7 @@ impl Database {
             duplicate_reclaimable_size,
             content_indexed_files,
             categories,
+            channels,
             monthly_trend,
             top_largest_files,
             last_scan_at,

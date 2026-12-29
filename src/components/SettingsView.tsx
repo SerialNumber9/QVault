@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import {
   Clock,
+  FolderOpen,
   FolderPlus,
   FolderTree,
   Radio,
+  RefreshCw,
+  RotateCcw,
   Save,
   Trash2,
 } from "lucide-react";
@@ -89,6 +92,7 @@ export function SettingsView({
   const [draft, setDraft] = useState<AppSettings | null>(settings);
   const [newRoot, setNewRoot] = useState("");
   const [saving, setSaving] = useState(false);
+  const [detecting, setDetecting] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -135,6 +139,34 @@ export function SettingsView({
     setNewRoot("");
   };
 
+  const handleReset = async () => {
+    setSaving(true);
+    try {
+      const defaults = await api.resetSettings();
+      setDraft(defaults);
+      onSaved(defaults);
+      onNotify("已恢复 QVault 默认设置", "info");
+    } catch (err) {
+      onNotify(`重置设置失败：${String(err)}`, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRedetect = async () => {
+    setDetecting(true);
+    try {
+      const saved = await api.saveSettings(draft);
+      const res = await api.detectQq();
+      onSaved(saved);
+      onNotify(`重新探测完成：发现 ${res.accounts.length} 个 QQ / TIM 账号`, "success");
+    } catch (err) {
+      onNotify(`探测失败：${String(err)}`, "error");
+    } finally {
+      setDetecting(false);
+    }
+  };
+
   const removeCustomRoot = (root: string) => {
     setDraft({
       ...draft,
@@ -150,14 +182,35 @@ export function SettingsView({
             配置归档目录模板、QQ / TIM 数据根目录、实时监听、定时自动归档与开机自启
           </p>
         </div>
-        <button
-          className="btn btn-primary"
-          disabled={saving}
-          onClick={handleSave}
-        >
-          <Save size={15} />
-          {saving ? "保存中..." : "保存设置"}
-        </button>
+        <div className="header-actions">
+          <button
+            className="btn"
+            onClick={() =>
+              api
+                .openDataDir()
+                .catch((e) => onNotify(`打开目录失败：${String(e)}`, "error"))
+            }
+          >
+            <FolderOpen size={14} />
+            打开数据库目录
+          </button>
+          <button
+            className="btn"
+            disabled={saving}
+            onClick={handleReset}
+          >
+            <RotateCcw size={14} />
+            恢复默认
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={saving}
+            onClick={handleSave}
+          >
+            <Save size={15} />
+            {saving ? "保存中..." : "保存设置"}
+          </button>
+        </div>
       </div>
 
       <div className="two-col">
@@ -397,7 +450,17 @@ export function SettingsView({
           </div>
 
           <div className="card form-grid">
-            <h3 className="card-title">QQ / TIM 数据根目录与账号别名</h3>
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <h3 className="card-title">QQ / TIM 数据根目录与账号别名</h3>
+              <button
+                className="btn btn-sm"
+                disabled={detecting}
+                onClick={handleRedetect}
+              >
+                <RefreshCw size={13} className={detecting ? "spin" : ""} />
+                {detecting ? "探测中..." : "重新探测"}
+              </button>
+            </div>
 
             <div className="form-row">
               <label className="form-label">自定义附加扫描目录</label>
